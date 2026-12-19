@@ -207,10 +207,29 @@ try {
 
 ## 🤖 Automated Upgrades (Auto-Sync Pipeline)
 
-This repository includes a fully automated GitHub Actions pipeline (`.github/workflows/auto_sync_onnxruntime.yml`):
-- **Weekly Auto-Check**: Queries Microsoft GitHub Releases for new ONNX Runtime versions.
-- **Auto-Download & FFI Generation**: Downloads latest Windows x64 binaries and regenerates Dart FFI bindings with `ffigen`.
-- **Real Model Verification**: Automatically downloads real-world models (PP-OCRv5, MangaLens, LLMs) and runs end-to-end inference tests.
-- **Auto Pull-Request**: Opens a tested PR when a new compatible version passes all checks.
-- **Manual Trigger / Script**: Run `scripts/auto_upgrade_onnxruntime.ps1` to locally sync to any version on-demand.
+This repository includes a fully automated GitHub Actions pipeline (`.github/workflows/1_auto_sync_and_release.yml`):
+- **Weekly Auto-Check**: Queries Microsoft GitHub Releases (`microsoft/onnxruntime`) for new ONNX Runtime versions.
+- **Per-Platform Binary Sources** (see `scripts/sync_onnxruntime.py`):
+  - **Windows / Linux / macOS**: Downloaded from `microsoft/onnxruntime` GitHub Releases and committed to the repository (`onnxruntime.dll`, `libonnxruntime.so`, `libonnxruntime.dylib`).
+  - **Android**: Verified and resolved from Maven Central (`com.microsoft.onnxruntime:onnxruntime-android`).
+  - **iOS**: Declared via CocoaPods (`onnxruntime-objc`) in `ios/onnxruntime_v2.podspec`.
+- **Real Model Verification**: Sequentially tests real-world models (`ppocrv5_det_p9.onnx`, `ppocrv5_rec_p9.onnx`, `mangalens.onnx`, `encoder_model.onnx`).
+- **Release & Cross-Platform Dispatch**: Commits updates to `auto-sync`, creates a release tag, and triggers `.github/workflows/2_verify_cross_platform.yml`.
+- **Manual Trigger / Script**: Run `python scripts/sync_onnxruntime.py [version]` to sync to a specific version on-demand.
 
+## 🍎 iOS Build Note: `download.onnxruntime.ai` SSL Error (Upstream Issue)
+
+As documented in [microsoft/onnxruntime#34408](https://github.com/microsoft/onnxruntime/issues/34408), `download.onnxruntime.ai` (referenced by the official CocoaPods `onnxruntime-c` / `onnxruntime-objc` podspecs) may serve a mismatched `*.azureedge.net` TLS certificate, causing `pod install` to fail with:
+
+```text
+curl: (60) SSL: no alternative certificate subject name matches target host name 'download.onnxruntime.ai'
+```
+
+### Workaround: Use the Official Microsoft NuGet Package
+The official Microsoft-signed `Microsoft.ML.OnnxRuntime` NuGet package on `nuget.org` contains the identical static `onnxruntime.xcframework` (including `ios-arm64`, `ios-arm64_x86_64-simulator`, and `maccatalyst` slices with matching headers). You can extract it from:
+
+```text
+https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime
+```
+
+and point a local `onnxruntime-c` pod (or `vendored_frameworks`) to that extracted `onnxruntime.xcframework` until `download.onnxruntime.ai` restores its TLS certificate.
