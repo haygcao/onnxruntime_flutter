@@ -349,13 +349,65 @@ def sync_all_platforms(version: str, release_data: dict, temp_dir: Path):
     ios_podspec = IOS_DIR / "onnxruntime_v2.podspec"
     if ios_podspec.exists():
         verified_ios_version, min_ios_target = get_verified_ios_info(version)
+        # 探测 download.onnxruntime.ai 是否可用（详见 microsoft/onnxruntime#34408）
+        pod_archive_url = f"https://download.onnxruntime.ai/pod-archive-onnxruntime-c-{verified_ios_version}.zip"
+        use_nuget_fallback = False
+        try:
+            probe_req = urllib.request.Request(pod_archive_url, method="HEAD", headers={"User-Agent": "AutoSync-Pipeline/1.0"})
+            with urllib.request.urlopen(probe_req, timeout=8) as resp:
+                if resp.status != 200:
+                    use_nuget_fallback = True
+        except Exception as e:
+            print(f"[WARN] download.onnxruntime.ai 不可访问 ({e})，自动回退至微软官方 NuGet 包 Microsoft.ML.OnnxRuntime {verified_ios_version}")
+            use_nuget_fallback = True
+
         with open(ios_podspec, "r", encoding="utf-8") as f:
             content = f.read()
-        new_content = re.sub(
-            r"(s\.dependency\s+['\"]onnxruntime-(?:c|objc)['\"],\s*['\"])[^'\"]+(['\"])",
-            rf"\g<1>{verified_ios_version}\g<2>",
-            content,
-        )
+
+        if use_nuget_fallback:
+            nuget_url = f"https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/{verified_ios_version}/microsoft.ml.onnxruntime.{verified_ios_version}.nupkg"
+            tmp_dir = ROOT_DIR / ".tmp_ort_ios"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            nupkg_path = tmp_dir / f"ort_{verified_ios_version}.nupkg"
+            try:
+                urllib.request.urlretrieve(nuget_url, nupkg_path)
+                with zipfile.ZipFile(nupkg_path, "r") as zf:
+                    zf.extract("runtimes/ios/native/onnxruntime.xcframework.zip", tmp_dir)
+                xcfw_zip = tmp_dir / "runtimes" / "ios" / "native" / "onnxruntime.xcframework.zip"
+                dest_xcfw = IOS_DIR / "onnxruntime.xcframework"
+                if dest_xcfw.exists():
+                    shutil.rmtree(dest_xcfw)
+                with zipfile.ZipFile(xcfw_zip, "r") as zf:
+                    zf.extractall(IOS_DIR)
+                print(f"[INFO] 已从 NuGet 解压 ios/onnxruntime.xcframework (v{verified_ios_version})")
+            finally:
+                if tmp_dir.exists():
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+            # 切换 podspec 为 vendored_frameworks，不再依赖 download.onnxruntime.ai
+            new_content = re.sub(
+                r"\s*s\.dependency\s+['\"]onnxruntime-(?:c|objc)['\"],\s*['\"][^'\"]+['\"]",
+                "\n  s.vendored_frameworks = 'onnxruntime.xcframework'",
+                content,
+            )
+            if "s.vendored_frameworks" not in new_content:
+                new_content = new_content.replace(
+                    "s.dependency 'Flutter'",
+                    "s.dependency 'Flutter'\n  s.vendored_frameworks = 'onnxruntime.xcframework'",
+                )
+        else:
+            # 官方 CDN 正常时使用 CocoaPods 依赖，并动态对齐版本号
+            new_content = re.sub(
+                r"\s*s\.vendored_frameworks\s*=\s*['\"]onnxruntime\.xcframework['\"]",
+                f"\n  s.dependency 'onnxruntime-objc', '{verified_ios_version}'",
+                content,
+            )
+            new_content = re.sub(
+                r"(s\.dependency\s+['\"]onnxruntime-(?:c|objc)['\"],\s*['\"])[^'\"]+(['\"])",
+                rf"\g<1>{verified_ios_version}\g<2>",
+                new_content,
+            )
+
         # 同步对齐官方要求的最低 deployment target 到 podspec
         new_content = re.sub(
             r"(s\.platform\s*=\s*:ios,\s*['\"])[^'\"]+(['\"])",
